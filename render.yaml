@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: sentinelforge-api
+    env: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    envVars:
+      - key: CORS_ORIGINS
+        value: https://sentinelforge-web.onrender.com
+      - key: OLLAMA_ENABLED
+        value: "false"
+  - type: web
+    name: sentinelforge-web
+    env: static
+    buildCommand: cd frontend && npm install && npm run build
+    staticPublishPath: frontend/dist
+    plan: free
+    envVars:
+      - key: VITE_API_URL
+        value: https://sentinelforge-api.onrender.com/api

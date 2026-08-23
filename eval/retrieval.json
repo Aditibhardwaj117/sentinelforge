@@ -1,0 +1,34 @@
+[
+  {
+    "question": "Where is the add function?",
+    "expected_source": "main.py"
+  },
+  {
+    "question": "What does test_add assert?",
+    "expected_source": "test_main.py"
+  },
+  {
+    "question": "Which file imports add?",
+    "expected_source": "test_main.py"
+  },
+  {
+    "question": "What does add return?",
+    "expected_source": "main.py"
+  },
+  {
+    "question": "What parameters does add take?",
+    "expected_source": "main.py"
+  },
+  {
+    "question": "What value does test_add expect?",
+    "expected_source": "test_main.py"
+  },
+  {
+    "question": "Which function contains assert?",
+    "expected_source": "test_main.py"
+  },
+  {
+    "question": "Where is add defined?",
+    "expected_source": "main.py"
+  }
+]
