@@ -9,6 +9,9 @@ services:
         value: https://sentinelforge-web.onrender.com
       - key: OLLAMA_ENABLED
         value: "false"
+      - key: SANDBOX_SHARED_ROOT
+        value: /tmp/sandbox-workspaces
+
   - type: web
     name: sentinelforge-web
     env: static
