@@ -1,9 +1,9 @@
 import os
+import re
 import shutil
 import subprocess
 import uuid
 from pathlib import Path
-
 from app.services.security import allowed_patch_path
 
 
@@ -73,28 +73,149 @@ class SandboxExecutor:
     def _apply_diff(workspace: Path, diff: str):
         if not diff.strip():
             return
-        lines = diff.splitlines()
+
+        lines = diff.splitlines(keepends=True)
         patch_files = []
-        for line in lines:
-            if line.startswith(("--- ", "+++ ")):
-                name = line[4:].split("\t", 1)[0].strip()
-                if name.startswith(("a/", "b/")):
-                    name = name[2:]
-                if name not in {"/dev/null", "dev/null"} and not allowed_patch_path(name):
-                    raise ValueError(f"Unsafe or unsupported patch path: {name}")
-                if name not in {"/dev/null", "dev/null"}:
-                    patch_files.append(name)
+        i = 0
+
+        while i < len(lines):
+            line = lines[i]
+
+            if line.startswith("--- "):
+                old_name = line[4:].split("\t", 1)[0].strip()
+
+                if i + 1 >= len(lines) or not lines[i + 1].startswith("+++ "):
+                    raise ValueError("Malformed unified diff")
+
+                new_name = lines[i + 1][4:].split("\t", 1)[0].strip()
+
+                old_name = old_name[2:] if old_name.startswith("a/") else old_name
+                new_name = new_name[2:] if new_name.startswith("b/") else new_name
+
+                for name in (old_name, new_name):
+                    if name not in {"/dev/null", "dev/null"}:
+                        if not allowed_patch_path(name):
+                            raise ValueError(
+                                f"Unsafe or unsupported patch path: {name}"
+                            )
+
+                if new_name not in {"/dev/null", "dev/null"}:
+                    patch_files.append(new_name)
+
+                i += 2
+                continue
+
+            i += 1
+
         if not patch_files:
             raise ValueError("Patch contains no file changes")
+
         if len(set(patch_files)) > 10:
             raise ValueError("Patch changes too many files")
-        patch = shutil.which("patch")
-        if not patch:
-            raise ValueError("Patch utility unavailable in API container")
-        proc = subprocess.run(
-            [patch, "-p1", "--batch", "--forward", "--reject-file=-", "--no-backup-if-mismatch"],
-            input=diff, text=True, cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            timeout=5, shell=False, env={"PATH": "/usr/bin:/bin"},
-        )
-        if proc.returncode != 0:
-            raise ValueError(f"Patch application failed: {proc.stdout[:4000]}")
+
+        # Apply unified diff using Python so the API container does not
+        # depend on the external `patch` executable.
+        i = 0
+
+        while i < len(lines):
+            if not lines[i].startswith("--- "):
+                i += 1
+                continue
+
+            old_name = lines[i][4:].split("\t", 1)[0].strip()
+            new_name = lines[i + 1][4:].split("\t", 1)[0].strip()
+
+            old_name = old_name[2:] if old_name.startswith("a/") else old_name
+            new_name = new_name[2:] if new_name.startswith("b/") else new_name
+
+            if new_name in {"/dev/null", "dev/null"}:
+                raise ValueError("File deletion patches are not supported")
+
+            target = workspace / new_name
+            if not target.resolve().is_relative_to(workspace.resolve()):
+                raise ValueError("Patch escapes workspace")
+
+            if not target.exists():
+                raise ValueError(f"Patch target does not exist: {new_name}")
+
+            original = target.read_text(encoding="utf-8").splitlines(keepends=True)
+
+            i += 2
+            hunks = []
+
+            while i < len(lines) and not lines[i].startswith("--- "):
+                if lines[i].startswith("@@ "):
+                    header = lines[i].strip()
+                    match = re.match(
+                        r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@",
+                        header,
+                    )
+                    if not match:
+                        raise ValueError(f"Invalid patch hunk header: {header}")
+
+                    old_start = int(match.group(1))
+                    i += 1
+
+                    hunk = []
+
+                    while (
+                        i < len(lines)
+                        and not lines[i].startswith("@@ ")
+                        and not lines[i].startswith("--- ")
+                    ):
+                        hunk.append(lines[i])
+                        i += 1
+
+                    hunks.append((old_start, hunk))
+                else:
+                    i += 1
+
+            result = []
+            source_index = 0
+
+            for old_start, hunk in hunks:
+                hunk_start = old_start - 1
+
+                if hunk_start < source_index or hunk_start > len(original):
+                    raise ValueError("Patch hunk is outside target file")
+
+                result.extend(original[source_index:hunk_start])
+                source_index = hunk_start
+
+                for patch_line in hunk:
+                    if not patch_line:
+                        continue
+
+                    marker = patch_line[0]
+                    content = patch_line[1:]
+
+                    if marker == " ":
+                        if (
+                            source_index >= len(original)
+                            or original[source_index] != content
+                        ):
+                            raise ValueError("Patch context does not match target")
+                        result.append(original[source_index])
+                        source_index += 1
+
+                    elif marker == "-":
+                        if (
+                            source_index >= len(original)
+                            or original[source_index] != content
+                        ):
+                            raise ValueError("Patch removal does not match target")
+                        source_index += 1
+
+                    elif marker == "+":
+                        result.append(content)
+
+                    elif marker == "\\":
+                        continue
+
+                    else:
+                        raise ValueError(
+                            f"Unsupported patch line: {patch_line[:40]}"
+                        )
+
+            result.extend(original[source_index:])
+            target.write_text("".join(result), encoding="utf-8")
