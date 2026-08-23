@@ -12,15 +12,24 @@ class SandboxExecutor:
     def __init__(self, timeout=10, max_output=65536):
         self.timeout = timeout
         self.max_output = max_output
+
         self.volume_name = os.getenv(
             "SANDBOX_VOLUME",
             "sentinelforge_sandbox_workspaces",
         )
+
         self.shared_root = Path(
-            os.getenv("SANDBOX_SHARED_ROOT", "/sandbox-workspaces")
+            os.getenv(
+                "SANDBOX_SHARED_ROOT",
+                "/sandbox-workspaces",
+            )
         )
+
         self.docker_enabled = (
-            os.getenv("SANDBOX_DOCKER_ENABLED", "true").lower()
+            os.getenv(
+                "SANDBOX_DOCKER_ENABLED",
+                "true",
+            ).lower()
             in {"1", "true", "yes", "on"}
         )
 
@@ -28,7 +37,9 @@ class SandboxExecutor:
         root = workspace.resolve()
 
         if not root.is_dir():
-            raise ValueError("Workspace directory does not exist")
+            raise ValueError(
+                "Workspace directory does not exist"
+            )
 
         for item in root.rglob("*"):
             if item.is_symlink():
@@ -38,43 +49,72 @@ class SandboxExecutor:
 
         return root
 
-    def run_python_tests(self, workspace: Path, diff: str = ""):
+    def run_python_tests(
+        self,
+        workspace: Path,
+        diff: str = "",
+    ):
         root = self._validate_workspace(workspace)
 
         if len(diff.encode("utf-8")) > 256 * 1024:
-            return 400, "PATCH REJECTED: patch is too large."
+            return (
+                400,
+                "PATCH REJECTED: patch is too large.",
+            )
 
-        # Docker is optional. Render does not provide a Docker daemon.
+        # Docker mode.
+        #
+        # Docker is the default and is required when enabled.
+        # Never fall back to unsafe host execution if Docker
+        # is unavailable.
         if self.docker_enabled:
             docker = shutil.which("docker")
 
-            if docker:
-                try:
-                    subprocess.run(
-                        [docker, "info"],
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=3,
-                        check=True,
-                    )
+            if not docker:
+                return (
+                    125,
+                    "SANDBOX UNAVAILABLE: Docker CLI is unavailable "
+                    "inside the API container; refusing unsafe host execution.",
+                )
 
-                    return self._run_docker_tests(
-                        root,
-                        diff,
-                        docker,
-                    )
+            try:
+                subprocess.run(
+                    [docker, "info"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                    check=True,
+                )
 
-                except (
-                    subprocess.SubprocessError,
-                    OSError,
-                ):
-                    pass
+                return self._run_docker_tests(
+                    root,
+                    diff,
+                    docker,
+                )
 
-        # Render/cloud fallback:
+            except (
+                subprocess.SubprocessError,
+                OSError,
+            ):
+                return (
+                    125,
+                    "SANDBOX UNAVAILABLE: Docker daemon is unavailable; "
+                    "refusing unsafe host execution.",
+                )
+
+        # Cloud/Render fallback.
+        #
+        # This mode is explicitly enabled with:
+        #
+        # SANDBOX_DOCKER_ENABLED=false
+        #
         # Never execute against the real repository.
-        # Create a disposable copy instead.
-        task_dir = self.shared_root / f"task-{uuid.uuid4().hex}"
+        # A disposable copy is created first.
+        task_dir = (
+            self.shared_root
+            / f"task-{uuid.uuid4().hex}"
+        )
 
         try:
             task_dir.mkdir(
@@ -95,8 +135,12 @@ class SandboxExecutor:
                         task_dir,
                         diff,
                     )
+
             except ValueError as exc:
-                return 400, f"PATCH REJECTED: {exc}"
+                return (
+                    400,
+                    f"PATCH REJECTED: {exc}",
+                )
 
             env = {
                 "PATH": "/usr/local/bin:/usr/bin:/bin",
@@ -160,7 +204,10 @@ class SandboxExecutor:
         diff: str,
         docker: str,
     ):
-        task_dir = self.shared_root / f"task-{uuid.uuid4().hex}"
+        task_dir = (
+            self.shared_root
+            / f"task-{uuid.uuid4().hex}"
+        )
 
         try:
             task_dir.mkdir(
@@ -181,8 +228,12 @@ class SandboxExecutor:
                         task_dir,
                         diff,
                     )
+
             except ValueError as exc:
-                return 400, f"PATCH REJECTED: {exc}"
+                return (
+                    400,
+                    f"PATCH REJECTED: {exc}",
+                )
 
             rel = task_dir.relative_to(
                 self.shared_root
@@ -266,7 +317,10 @@ class SandboxExecutor:
             )
 
     @staticmethod
-    def _apply_diff(workspace: Path, diff: str):
+    def _apply_diff(
+        workspace: Path,
+        diff: str,
+    ):
         if not diff.strip():
             return
 
@@ -277,6 +331,7 @@ class SandboxExecutor:
         patch_files = []
         i = 0
 
+        # Validate patch file names first.
         while i < len(lines):
             line = lines[i]
 
@@ -289,7 +344,9 @@ class SandboxExecutor:
 
                 if (
                     i + 1 >= len(lines)
-                    or not lines[i + 1].startswith("+++ ")
+                    or not lines[i + 1].startswith(
+                        "+++ "
+                    )
                 ):
                     raise ValueError(
                         "Malformed unified diff"
@@ -321,7 +378,9 @@ class SandboxExecutor:
                         "/dev/null",
                         "dev/null",
                     }:
-                        if not allowed_patch_path(name):
+                        if not allowed_patch_path(
+                            name
+                        ):
                             raise ValueError(
                                 "Unsafe or unsupported "
                                 f"patch path: {name}"
@@ -331,7 +390,9 @@ class SandboxExecutor:
                     "/dev/null",
                     "dev/null",
                 }:
-                    patch_files.append(new_name)
+                    patch_files.append(
+                        new_name
+                    )
 
                 i += 2
                 continue
@@ -348,6 +409,7 @@ class SandboxExecutor:
                 "Patch changes too many files"
             )
 
+        # Apply the unified diff using Python.
         i = 0
 
         while i < len(lines):
@@ -437,8 +499,12 @@ class SandboxExecutor:
 
                     while (
                         i < len(lines)
-                        and not lines[i].startswith("@@ ")
-                        and not lines[i].startswith("--- ")
+                        and not lines[i].startswith(
+                            "@@ "
+                        )
+                        and not lines[i].startswith(
+                            "--- "
+                        )
                     ):
                         hunk.append(lines[i])
                         i += 1
@@ -449,6 +515,7 @@ class SandboxExecutor:
                             hunk,
                         )
                     )
+
                 else:
                     i += 1
 
@@ -483,7 +550,8 @@ class SandboxExecutor:
 
                     if marker == " ":
                         if (
-                            source_index >= len(original)
+                            source_index
+                            >= len(original)
                             or original[source_index]
                             != content
                         ):
@@ -499,7 +567,8 @@ class SandboxExecutor:
 
                     elif marker == "-":
                         if (
-                            source_index >= len(original)
+                            source_index
+                            >= len(original)
                             or original[source_index]
                             != content
                         ):
