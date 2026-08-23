@@ -11,6 +11,8 @@ services:
         value: "false"
       - key: SANDBOX_SHARED_ROOT
         value: /tmp/sandbox-workspaces
+      - key: SANDBOX_DOCKER_ENABLED
+        value: "false"
 
   - type: web
     name: sentinelforge-web
