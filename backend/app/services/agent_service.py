@@ -20,10 +20,11 @@ class AgentService:
     """
 
     ADD_FUNCTION = re.compile(
-        r"(?:add|create|implement)\s+(?:a\s+)?python\s+function\s+called\s+"
-        r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\((?P<args>[^)]*)\)",
-        re.I,
-    )
+    r"(?:add|create|implement)\s+(?:a\s+)?python\s+function\s+"
+    r"(?:called|named)\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\((?P<args>[^)]*)\)",
+    re.I,
+)
 
     def __init__(self, db: Session):
         self.db = db
